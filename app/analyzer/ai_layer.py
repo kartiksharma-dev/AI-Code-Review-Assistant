@@ -305,6 +305,7 @@ Space Complexity:
             # 4. Example Sanitization
             example = str(sug.get("example", "")).strip()
             fixable = bool(sug.get("fixable", False))
+            drift_info = None
             
             if example:
                 if example.startswith("```"):
@@ -317,7 +318,6 @@ Space Complexity:
                     example = example[:500].strip()
                 
                 # PHASE 5 & 8: Safety, Syntax Validation & Semantic Drift (Backend Pre-Flight)
-                drift_info = None
                 if fixable and self.language == 'python':
                     import ast
                     from app.analyzer.drift_detection import SemanticDriftDetector

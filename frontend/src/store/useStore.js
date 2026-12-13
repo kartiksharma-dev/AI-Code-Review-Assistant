@@ -2,11 +2,10 @@ import { create } from 'zustand';
 
 const useStore = create((set) => ({
   user: null,
-  isGuest: false,
   isLoadingSession: true,
   token: localStorage.getItem('token') || null,
-  code: '// Write your code here...\n',
-  language: 'javascript',
+  code: 'print("Hello World")\n',
+  language: 'python',
   analysisResult: null,
   isAnalyzing: false,
   aiState: 'idle', // 'idle' | 'analyzing' | 'generating' | 'failed'
@@ -25,14 +24,7 @@ const useStore = create((set) => ({
   setIsLoadingSession: (isLoadingSession) => set({ isLoadingSession }),
   setUser: (user) => set((state) => {
     state.resetWorkspace();
-    return { user, isGuest: false, history: [] };
-  }),
-  setGuest: (isGuest) => set((state) => {
-    if (isGuest) {
-      sessionStorage.removeItem('guest_history');
-      state.resetWorkspace();
-    }
-    return { isGuest, user: null };
+    return { user, history: [] };
   }),
   setToken: (token) => {
     localStorage.setItem('token', token);
@@ -40,9 +32,8 @@ const useStore = create((set) => ({
   },
   logout: () => set((state) => {
     localStorage.removeItem('token');
-    sessionStorage.removeItem('guest_history');
     state.resetWorkspace();
-    return { user: null, token: null, isGuest: false, history: [] };
+    return { user: null, token: null, history: [] };
   }),
   resetWorkspace: () => set({
     code: 'print("Hello World")\n',
@@ -61,21 +52,13 @@ const useStore = create((set) => ({
   setAiState: (aiState) => set({ aiState }),
   setAiError: (aiError) => set({ aiError }),
   setLastAnalysisTime: (lastAnalysisTime) => set({ lastAnalysisTime }),
-  addToHistory: (record) => set((state) => {
-    const newHistory = [record, ...state.history];
-    if (state.isGuest) {
-      sessionStorage.setItem('guest_history', JSON.stringify(newHistory));
-    }
-    return { history: newHistory };
-  }),
+  addToHistory: (record) => set((state) => ({
+    history: [record, ...state.history]
+  })),
   setHistory: (history) => set({ history }),
-  removeHistoryItem: (id) => set((state) => {
-    const newHistory = state.history.filter(item => item.id !== id);
-    if (state.isGuest) {
-      sessionStorage.setItem('guest_history', JSON.stringify(newHistory));
-    }
-    return { history: newHistory };
-  }),
+  removeHistoryItem: (id) => set((state) => ({
+    history: state.history.filter(item => item.id !== id)
+  })),
   setIsLoadingHistory: (isLoadingHistory) => set({ isLoadingHistory }),
   addAIFixToTimeline: (fixRecord) => set((state) => ({ aiFixTimeline: [fixRecord, ...state.aiFixTimeline] })),
   removeLatestAIFixFromTimeline: () => set((state) => ({ aiFixTimeline: state.aiFixTimeline.slice(1) })),

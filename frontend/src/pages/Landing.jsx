@@ -1,14 +1,13 @@
 import { Link, useNavigate } from 'react-router-dom';
 import useStore from '../store/useStore';
-import { Terminal, Shield, Zap, Sparkles, ChevronRight, Github } from 'lucide-react';
+import { Terminal, Shield, Zap, Sparkles, ChevronRight } from 'lucide-react';
 
 const Landing = () => {
-  const { setGuest } = useStore();
+  const { user } = useStore();
   const navigate = useNavigate();
 
   const handleStartFree = () => {
-    setGuest(true);
-    navigate('/dashboard');
+    navigate(user ? '/dashboard' : '/signup');
   };
 
   return (
@@ -51,11 +50,10 @@ const Landing = () => {
             <ChevronRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
           </button>
           <Link 
-            to="/signup"
+            to="/login"
             className="w-full sm:w-auto px-8 py-3 rounded-xl bg-slate-800 text-white font-semibold hover:bg-slate-700 transition-all border border-slate-700 flex items-center justify-center gap-2"
           >
-            <Github className="w-4 h-4" />
-            Sign in with GitHub
+            Sign In
           </Link>
         </div>
       </main>

@@ -3,6 +3,7 @@ Data Layer - Database Models
 SQLAlchemy models for persisting code reviews and analysis results
 """
 
+import json
 from datetime import datetime
 from werkzeug.security import generate_password_hash, check_password_hash
 from flask_login import UserMixin
@@ -44,13 +45,29 @@ class CodeSubmission(db.Model):
     def __repr__(self):
         return f'<CodeSubmission {self.id} - {self.language} - {self.created_at}>'
     
+    @staticmethod
+    def _parse_json_value(value, default):
+        """Parse legacy JSON string records safely while supporting native JSON types."""
+        if value is None:
+            return default
+        if isinstance(value, str):
+            try:
+                parsed = json.loads(value)
+                return parsed if parsed is not None else default
+            except (ValueError, TypeError):
+                return default
+        return value
+
     def to_dict(self):
         """Convert model to dictionary for JSON serialization"""
+        parsed_issues = self._parse_json_value(self.issues, [])
+        if not isinstance(parsed_issues, list):
+            parsed_issues = []
         return {
             'id': self.id,
             'language': self.language,
             'filename': self.filename,
-            'issues_count': len(self.issues) if self.issues else 0,
+            'issues_count': len(parsed_issues),
             'complexity_score': self.complexity_score,
             'created_at': self.created_at.isoformat() if self.created_at else None,
             'analysis_duration': self.analysis_duration,
@@ -85,6 +102,7 @@ class User(UserMixin, db.Model):
     last_otp_sent = db.Column(db.DateTime)
     otp_locked_until = db.Column(db.DateTime)
     failed_login_attempts = db.Column(db.Integer, default=0, nullable=False)
+    login_locked_until = db.Column(db.DateTime, nullable=True)
     
     # Timestamps
     created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)

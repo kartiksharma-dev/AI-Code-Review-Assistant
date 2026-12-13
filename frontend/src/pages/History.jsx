@@ -22,7 +22,7 @@ const History = () => {
       setIsLoadingHistory(false);
     };
     loadData();
-  }, []);
+  }, [setHistory, setIsLoadingHistory]);
 
   const getScoreColor = (sc) => {
     const numSc = parseFloat(sc);

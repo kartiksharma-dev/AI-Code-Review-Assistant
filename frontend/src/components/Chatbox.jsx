@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Send, Maximize2, Minimize2, Sparkles, AlertTriangle, Code, CheckCircle, Info } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
@@ -167,17 +167,18 @@ const Chatbox = () => {
               <ReactMarkdown
                 remarkPlugins={[remarkGfm]}
                 components={{
-                  code({node, inline, className, children, ...props}) {
+                  code({node: _node, inline, className, children, ...props}) {
                     const match = /language-(\w+)/.exec(className || '')
                     return !inline && match ? (
                       <SyntaxHighlighter
                         {...props}
-                        children={String(children).replace(/\n$/, '')}
                         style={vscDarkPlus}
                         language={match[1]}
                         PreTag="div"
                         className="rounded-md my-2"
-                      />
+                      >
+                        {String(children).replace(/\n$/, '')}
+                      </SyntaxHighlighter>
                     ) : (
                       <code {...props} className="bg-slate-700/50 px-1 py-0.5 rounded text-indigo-300">
                         {children}

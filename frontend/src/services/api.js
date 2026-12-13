@@ -2,21 +2,47 @@ import axios from 'axios';
 import toast from 'react-hot-toast';
 import useStore from '../store/useStore';
 
-const BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
+const rawApiUrl = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
+const BASE_URL = rawApiUrl || (import.meta.env.DEV ? 'http://localhost:5000' : '');
+
+if (!BASE_URL && !import.meta.env.DEV) {
+  console.error('VITE_API_URL is not configured for the production build.');
+}
 
 export const api = axios.create({
   baseURL: BASE_URL,
+  withCredentials: false,
 });
 
+const PUBLIC_AUTH_ENDPOINTS = [
+  '/api/login',
+  '/api/signup',
+  '/api/session',
+];
+
 api.interceptors.request.use((config) => {
-  const token = localStorage.getItem('token');
+  const token = localStorage.getItem('token') || useStore.getState().token;
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
   }
   return config;
 });
 
-api.defaults.withCredentials = true;
+api.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    if (error.response?.status === 401) {
+      const requestUrl = error.config?.url || '';
+      const isPublicAuthRequest = PUBLIC_AUTH_ENDPOINTS.some((path) =>
+        requestUrl.includes(path)
+      );
+      if (!isPublicAuthRequest) {
+        useStore.getState().logout();
+      }
+    }
+    return Promise.reject(error);
+  }
+);
 
 // Mock Backend Implementation Switch
 const USE_MOCK = false;
@@ -83,9 +109,6 @@ export const loginUser = async (email, password) => {
     const response = await api.post('/api/login', { email, password });
     return response.data;
   } catch (error) {
-    if (error.response?.status === 403 && error.response?.data?.requires_verification) {
-      return error.response.data; // Return the verification requirement instead of throwing
-    }
     toast.error(error.response?.data?.message || 'Login failed');
     throw error;
   }
@@ -94,46 +117,15 @@ export const loginUser = async (email, password) => {
 export const signupUser = async (email, password) => {
   if (USE_MOCK) {
     await delay(800);
-    return { requires_verification: true };
+    return { success: true, token: "mock-jwt-token", user: { id: 1, email } };
   }
 
   try {
     const response = await api.post('/api/signup', { email, password });
+    toast.success(response.data.message || 'Account created successfully');
     return response.data;
   } catch (error) {
     toast.error(error.response?.data?.message || 'Signup failed');
-    throw error;
-  }
-};
-
-export const verifyEmail = async (email, otp) => {
-  if (USE_MOCK) {
-    await delay(1000);
-    if (otp === "123456") return { token: "mock-jwt-token", user: { id: 2, email } };
-    throw new Error("Invalid OTP");
-  }
-
-  try {
-    const response = await api.post('/api/verify-email', { email, otp });
-    return response.data;
-  } catch (error) {
-    toast.error(error.response?.data?.message || 'Verification failed');
-    throw error;
-  }
-};
-
-export const resendOtp = async (email) => {
-  if (USE_MOCK) {
-    await delay(1000);
-    return { success: true };
-  }
-
-  try {
-    const response = await api.post('/api/resend-otp', { email });
-    toast.success(response.data.message || 'OTP resent successfully');
-    return response.data;
-  } catch (error) {
-    toast.error(error.response?.data?.message || 'Failed to resend OTP');
     throw error;
   }
 };
@@ -142,12 +134,6 @@ export const fetchUserHistory = async () => {
   if (USE_MOCK) {
     await delay(800);
     return [];
-  }
-  
-  const state = useStore.getState();
-  if (state.isGuest) {
-    const guestHistory = sessionStorage.getItem('guest_history');
-    return guestHistory ? JSON.parse(guestHistory) : [];
   }
 
   try {
@@ -161,12 +147,7 @@ export const fetchUserHistory = async () => {
 
 export const deleteHistoryItem = async (id) => {
   if (USE_MOCK) return true;
-  
-  const state = useStore.getState();
-  if (state.isGuest) {
-    return true; // Already handled by frontend state for guests
-  }
-  
+
   try {
     await api.delete(`/api/history/${id}`);
     return true;

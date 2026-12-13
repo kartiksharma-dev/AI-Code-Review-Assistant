@@ -52,7 +52,7 @@ class CodeAnalysisService:
             complexity_data = complexity_analyzer.calculate()
             
             # Step 4: Generate AI suggestions
-            ai_analyzer = AIAnalyzer(self.code, issues, complexity_data)
+            ai_analyzer = AIAnalyzer(self.code, issues, complexity_data, language=self.language)
             ai_suggestions = ai_analyzer.generate_suggestions()
             
             # Calculate analysis duration
@@ -130,20 +130,28 @@ class CodeAnalysisService:
             raise ValueError("Cannot save failed analysis")
         
         import json
-        
-        # Serialize dicts/lists to json strings to avoid SQLite parameter binding errors
-        issues_json = json.dumps(self.results.get('issues', []))
-        complexity_json = json.dumps(self.results.get('complexity', {}))
-        ai_suggestions_json = json.dumps(self.results.get('ai_suggestions', {}))
+
+        # Store native list/dict values in db.JSON columns; serialize ai_suggestions for db.Text
+        issues_data = self.results.get('issues', [])
+        if not isinstance(issues_data, list):
+            issues_data = []
+        complexity_data = self.results.get('complexity', {})
+        if not isinstance(complexity_data, dict):
+            complexity_data = {}
+        raw_ai_suggestions = self.results.get('ai_suggestions', {})
+        if isinstance(raw_ai_suggestions, (dict, list)):
+            ai_suggestions_text = json.dumps(raw_ai_suggestions)
+        else:
+            ai_suggestions_text = str(raw_ai_suggestions or '')
 
         submission = CodeSubmission(
             code_text=self.code,
             language=self.language,
             filename=self.filename,
-            issues=issues_json,
-            complexity_score=self.results['complexity'].get('average_complexity', 0),
-            complexity_details=complexity_json,
-            ai_suggestions=ai_suggestions_json,
+            issues=issues_data,
+            complexity_score=complexity_data.get('average_complexity', 0),
+            complexity_details=complexity_data,
+            ai_suggestions=ai_suggestions_text,
             analysis_duration=self.results.get('analysis_duration', 0.0),
             user_id=user_id
         )

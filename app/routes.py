@@ -3,19 +3,23 @@ Application Layer - Routes
 HTTP request handlers and view controllers
 """
 
-from flask import render_template, request, jsonify, flash, redirect, url_for
+from flask import render_template, request, jsonify, flash, redirect, url_for, current_app
 from flask_login import login_user, logout_user, current_user, login_required
 from werkzeug.utils import secure_filename
-from werkzeug.security import generate_password_hash, check_password_hash
-from flask_mail import Message
-from flask_jwt_extended import create_access_token, jwt_required, get_jwt_identity
+from flask_jwt_extended import (
+    create_access_token,
+    jwt_required,
+    get_jwt_identity,
+    verify_jwt_in_request,
+)
 from email_validator import validate_email, EmailNotValidError
-import random
-import os
-import resend
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from app.services import CodeAnalysisService, CodeValidationService
 from app.models import User, CodeSubmission, ReviewHistory
-from app.extensions import db, mail, limiter
+from app.extensions import (
+    db,
+    limiter,
+)
 from config import Config
 from datetime import datetime, timedelta
 
@@ -29,9 +33,15 @@ def register_routes(app):
     @app.route('/')
     def index():
         """
-        Home page - Redirects to new React Frontend
+        Home page - Redirects to configured React Frontend when available
         """
-        return redirect("http://localhost:5173/")
+        frontend_url = app.config.get('FRONTEND_URL')
+        if frontend_url:
+            return redirect(frontend_url)
+        return jsonify({
+            'service': 'AI Code Review Assistant API',
+            'status': 'running'
+        })
     
     # ==================== AUTHENTICATION ROUTES ====================
     
@@ -40,219 +50,177 @@ def register_routes(app):
     
     # ==================== API AUTHENTICATION ROUTES ====================
     
-    def generate_otp():
-        return ''.join(random.choices('0123456789', k=6))
+    def normalize_email(raw_email):
+        if not isinstance(raw_email, str):
+            return None
+        normalized = raw_email.strip().lower()
+        return normalized or None
 
-    def send_otp_email(user_email, otp):
-        html_body = f"""
-        <div style="font-family: Arial, sans-serif; text-align: center; max-width: 500px; margin: auto; padding: 20px; border: 1px solid #eee; border-radius: 10px;">
-            <h2 style="color: #10b981;">Verify Your Email</h2>
-            <p>Welcome to CodeReview.ai! Please use the following One-Time Password to verify your account.</p>
-            <h1 style="font-size: 36px; letter-spacing: 5px; color: #333; background: #f3f4f6; padding: 15px; border-radius: 8px;">{otp}</h1>
-            <p style="color: #666; font-size: 14px;">This OTP expires in 10 minutes.</p>
-            <hr style="border: 0; border-top: 1px solid #eee; margin: 20px 0;">
-            <p style="color: #999; font-size: 12px;">If you didn't request this, please ignore this email.</p>
-        </div>
-        """
-        
-        provider = app.config.get('MAIL_PROVIDER', 'gmail').lower()
-        
-        # Helper for Resend
-        def send_via_resend():
-            if not app.config.get('RESEND_API_KEY') or app.config.get('RESEND_API_KEY') == 're_your_api_key_here':
-                raise Exception("Resend API key not configured")
-                
-            resend.api_key = app.config.get('RESEND_API_KEY')
-            params = {
-                "from": "CodeReview.ai <onboarding@resend.dev>",
-                "to": [user_email],
-                "subject": "Verify Your Email - CodeReview.ai",
-                "html": html_body
-            }
-            resend.Emails.send(params)
-            app.logger.info("Successfully sent email via Resend API.")
+    def _login_storage():
+        return getattr(limiter, 'storage', None)
 
-        # Helper for Gmail
-        def send_via_gmail():
-            msg = Message("Verify Your Email - CodeReview.ai",
-                          recipients=[user_email],
-                          html=html_body)
-            # Dotenv Deep Debugging
-            app.logger.info("--- GMAIL DOTENV DEBUG ---")
-            app.logger.info(f"MAIL_PASSWORD repr(): {repr(os.getenv('MAIL_PASSWORD'))}")
-            app.logger.info("--------------------------")
-            mail.send(msg)
-            app.logger.info("Successfully sent email via Gmail SMTP.")
+    def _is_login_locked(email, user=None):
+        now = datetime.utcnow()
+        if user is not None:
+            if user.login_locked_until:
+                if user.login_locked_until > now:
+                    return True
+                user.login_locked_until = None
+                user.failed_login_attempts = 0
+                db.session.commit()
+            return False
+        storage = _login_storage()
+        if not storage:
+            return False
+        try:
+            return (storage.get(f"login_lock:{email}") or 0) > 0
+        except Exception as e:
+            app.logger.warning(f"Login lockout storage read error: {type(e).__name__}: {e}")
+            return False
 
-        if provider == 'resend':
-            send_via_resend()
-        else:
-            # Default to Gmail, with failover to Resend
+    def _record_failed_login(email, user):
+        max_attempts = int(app.config.get('LOGIN_MAX_ATTEMPTS', 5))
+        lockout_seconds = int(app.config.get('LOGIN_LOCKOUT_SECONDS', 900))
+        now = datetime.utcnow()
+        if user is not None:
+            user.failed_login_attempts = (user.failed_login_attempts or 0) + 1
+            locked = user.failed_login_attempts >= max_attempts
+            if locked:
+                user.login_locked_until = now + timedelta(seconds=lockout_seconds)
+            db.session.commit()
+            return locked
+        storage = _login_storage()
+        if not storage:
+            return False
+        try:
+            fail_key = f"login_fail:{email}"
+            lock_key = f"login_lock:{email}"
+            fail_count = storage.incr(fail_key, lockout_seconds)
+            if fail_count >= max_attempts:
+                storage.incr(lock_key, lockout_seconds)
+                storage.clear(fail_key)
+                return True
+        except Exception as e:
+            app.logger.warning(f"Login lockout storage write error: {type(e).__name__}: {e}")
+        return False
+
+    def _reset_login_failures(email, user=None):
+        if user is not None:
+            if (user.failed_login_attempts or 0) != 0 or user.login_locked_until is not None:
+                user.failed_login_attempts = 0
+                user.login_locked_until = None
+        storage = _login_storage()
+        if storage:
             try:
-                send_via_gmail()
+                storage.clear(f"login_fail:{email}")
+                storage.clear(f"login_lock:{email}")
             except Exception as e:
-                app.logger.error(f"Gmail SMTP Failed: {e}")
-                app.logger.info("Attempting automatic failover to Resend API...")
-                try:
-                    send_via_resend()
-                except Exception as resend_e:
-                    app.logger.error(f"Resend Fallback Failed: {resend_e}")
-                    raise Exception(f"Both Gmail and Resend failed. Gmail error: {e}")
-    
+                app.logger.warning(f"Login lockout storage clear error: {type(e).__name__}: {e}")
+
+    def _get_authenticated_user():
+        try:
+            user_id = int(get_jwt_identity())
+        except (TypeError, ValueError):
+            return None
+        user = User.query.get(user_id)
+        if not user:
+            return None
+        return user
+
     @app.route('/api/signup', methods=['POST'])
-    @limiter.limit("5 per minute")
+    @limiter.limit(lambda: current_app.config.get('RATELIMIT_SIGNUP', '5 per minute'))
     def api_signup():
-        data = request.get_json()
-        if not data:
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
             return jsonify({'success': False, 'message': 'Missing JSON data'}), 400
             
-        email = data.get('email')
+        email = normalize_email(data.get('email'))
         password = data.get('password')
         
-        if not email or not password:
+        if not email or not isinstance(password, str) or not password.strip():
             return jsonify({'success': False, 'message': 'Email and password are required'}), 400
+
+        if len(password) < 8:
+            return jsonify({'success': False, 'message': 'Password must be at least 8 characters long'}), 400
             
-        # Validate Email and check MX
+        # Validate email syntax without live DNS lookups
         try:
-            valid = validate_email(email, check_deliverability=True)
-            email = valid.normalized
+            valid = validate_email(email, check_deliverability=False)
+            email = valid.normalized.lower()
         except EmailNotValidError as e:
             return jsonify({'success': False, 'message': str(e)}), 400
-            
-        if User.query.filter_by(email=email).first():
-            # Prevent enumeration - generic error
-            return jsonify({'success': False, 'message': 'Email already registered or invalid'}), 400
-            
-        user = User(username=email, email=email, full_name=email.split('@')[0], is_verified=False)
-        user.set_password(password)
-        
-        # Generate OTP
-        otp = generate_otp()
-        user.otp_hash = generate_password_hash(otp)
-        user.otp_expiry = datetime.utcnow() + timedelta(minutes=10)
-        user.otp_attempts = 0
-        user.last_otp_sent = datetime.utcnow()
-        
-        db.session.add(user)
-        db.session.commit()
-        
-        app.logger.info(f"==== DEVELOPMENT OTP FOR {user.email}: {otp} ====")
-        try:
-            send_otp_email(user.email, otp)
-        except Exception as e:
-            app.logger.error(f"Failed to send email: {e}")
-            app.logger.warning("Proceeding without sending email (Check console for OTP).")
-            # We don't return 500 here so the user can test the UI using the printed OTP
-        
-        return jsonify({
-            'success': True,
-            'requires_verification': True,
-            'message': 'OTP sent to email (or console if SMTP failed)'
-        })
 
-    @app.route('/api/verify-email', methods=['POST'])
-    @limiter.limit("10 per minute")
-    def api_verify_email():
-        data = request.get_json()
-        email = data.get('email')
-        otp = data.get('otp')
-        
-        if not email or not otp:
-            return jsonify({'success': False, 'message': 'Email and OTP required'}), 400
-            
-        user = User.query.filter_by(email=email).first()
-        if not user:
-            return jsonify({'success': False, 'message': 'Invalid credentials'}), 400
-            
-        if user.is_verified:
-            return jsonify({'success': False, 'message': 'Account already verified'}), 400
-            
-        if user.otp_locked_until and user.otp_locked_until > datetime.utcnow():
-            return jsonify({'success': False, 'message': 'Account temporarily locked. Please try again later.'}), 403
-            
-        if user.otp_expiry < datetime.utcnow():
-            return jsonify({'success': False, 'message': 'OTP expired'}), 400
-            
-        if not check_password_hash(user.otp_hash, otp):
-            user.otp_attempts += 1
-            if user.otp_attempts >= 5:
-                user.otp_locked_until = datetime.utcnow() + timedelta(minutes=15)
-                db.session.commit()
-                return jsonify({'success': False, 'message': 'Too many failed attempts. Account locked for 15 minutes.'}), 403
+        try:
+            if User.query.filter(
+                (db.func.lower(User.email) == email) | (db.func.lower(User.username) == email)
+            ).first():
+                # Prevent enumeration - generic error
+                return jsonify({'success': False, 'message': 'Email already registered or invalid'}), 400
+
+            user = User(
+                username=email,
+                email=email,
+                full_name=email.split('@')[0],
+                is_verified=True,
+                otp_attempts=0,
+            )
+            user.set_password(password)
+            db.session.add(user)
             db.session.commit()
-            return jsonify({'success': False, 'message': 'Invalid OTP'}), 400
-            
-        # Success
-        user.is_verified = True
-        user.otp_hash = None
-        user.otp_attempts = 0
-        db.session.commit()
-        
+        except IntegrityError:
+            db.session.rollback()
+            return jsonify({'success': False, 'message': 'Email already registered or invalid'}), 400
+        except SQLAlchemyError as db_e:
+            db.session.rollback()
+            app.logger.error(f"Signup failed: {type(db_e).__name__}")
+            return jsonify({'success': False, 'message': 'Unable to create account right now. Please try again.'}), 503
+
         login_user(user, remember=True)
         user.update_last_login()
         token = create_access_token(identity=str(user.id))
-        
+
         return jsonify({
             'success': True,
             'token': token,
-            'user': {'id': user.id, 'email': user.email, 'username': user.username}
-        })
-
-    @app.route('/api/resend-otp', methods=['POST'])
-    @limiter.limit("5 per minute")
-    def api_resend_otp():
-        data = request.get_json()
-        email = data.get('email')
-        
-        if not email:
-            return jsonify({'success': False, 'message': 'Email required'}), 400
-            
-        user = User.query.filter_by(email=email).first()
-        if not user or user.is_verified:
-            return jsonify({'success': True, 'message': 'If the email exists and is unverified, an OTP has been sent.'})
-            
-        if user.last_otp_sent and (datetime.utcnow() - user.last_otp_sent).total_seconds() < 60:
-            return jsonify({'success': False, 'message': 'Please wait 60 seconds before requesting a new OTP.'}), 429
-            
-        otp = generate_otp()
-        user.otp_hash = generate_password_hash(otp)
-        user.otp_expiry = datetime.utcnow() + timedelta(minutes=10)
-        user.otp_attempts = 0
-        user.last_otp_sent = datetime.utcnow()
-        db.session.commit()
-        
-        app.logger.info(f"==== DEVELOPMENT RESEND OTP FOR {user.email}: {otp} ====")
-        try:
-            send_otp_email(user.email, otp)
-        except Exception as e:
-            app.logger.error(f"Failed to send email: {e}")
-            app.logger.warning("Proceeding without sending email (Check console for OTP).")
-            
-        return jsonify({'success': True, 'message': 'OTP sent (or check console if SMTP failed)'})
+            'user': {'id': user.id, 'email': user.email, 'username': user.username},
+            'message': 'Account created successfully'
+        }), 201
 
     @app.route('/api/login', methods=['POST'])
-    @limiter.limit("10 per minute")
+    @limiter.limit(lambda: current_app.config.get('RATELIMIT_LOGIN', '10 per minute'))
     def api_login():
-        data = request.get_json()
-        if not data:
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
             return jsonify({'success': False, 'message': 'Missing JSON data'}), 400
             
-        email = data.get('email')
+        email = normalize_email(data.get('email'))
         password = data.get('password')
         
-        user = User.query.filter_by(email=email).first()
+        if not email or not isinstance(password, str) or not password:
+            return jsonify({'success': False, 'message': 'Invalid credentials'}), 401
+            
+        user = User.query.filter(db.func.lower(User.email) == email).first()
+
+        if _is_login_locked(email, user):
+            return jsonify({
+                'success': False,
+                'message': 'Too many failed login attempts. Please try again later.'
+            }), 429
         
         if user is None or not user.check_password(password):
-            if user:
-                user.failed_login_attempts += 1
-                db.session.commit()
+            locked = _record_failed_login(email, user)
+            if locked:
+                return jsonify({
+                    'success': False,
+                    'message': 'Too many failed login attempts. Please try again later.'
+                }), 429
             return jsonify({'success': False, 'message': 'Invalid credentials'}), 401
             
         if not user.is_verified:
-            return jsonify({'success': False, 'requires_verification': True, 'message': 'Please verify your email first'}), 403
+            user.is_verified = True
             
         # Reset failed attempts on success
-        user.failed_login_attempts = 0
+        _reset_login_failures(email, user)
         login_user(user, remember=True)
         user.update_last_login()
         
@@ -271,12 +239,19 @@ def register_routes(app):
         
     @app.route('/api/session', methods=['GET'])
     def api_session():
-        if current_user.is_authenticated:
-            return jsonify({
-                'authenticated': True,
-                'user': {'id': current_user.id, 'email': current_user.email, 'username': current_user.username}
-            })
-        return jsonify({'authenticated': False}), 401
+        try:
+            verify_jwt_in_request(optional=True)
+            identity = get_jwt_identity()
+            if identity is not None:
+                user = User.query.get(int(identity))
+                if user:
+                    return jsonify({
+                        'authenticated': True,
+                        'user': {'id': user.id, 'email': user.email, 'username': user.username}
+                    }), 200
+        except Exception:
+            pass
+        return jsonify({'authenticated': False}), 200
     
     @app.route('/api/history', methods=['GET'])
     @jwt_required()
@@ -284,14 +259,20 @@ def register_routes(app):
         """
         REST API endpoint to fetch user's review history
         """
-        user_id = int(get_jwt_identity())
+        user = _get_authenticated_user()
+        if not user:
+            return jsonify({'success': False, 'message': 'Authentication required'}), 401
+
         # Get user's reviews
-        reviews = ReviewHistory.query.filter_by(user_id=user_id)\
+        reviews = ReviewHistory.query.filter_by(user_id=user.id)\
             .order_by(ReviewHistory.created_at.desc()).all()
             
         history_data = []
         for review in reviews:
-            submission = CodeSubmission.query.get(review.code_submission_id)
+            submission = CodeSubmission.query.filter_by(
+                id=review.code_submission_id,
+                user_id=user.id
+            ).first()
             code_snippet = ""
             if submission and submission.code_text:
                 code_snippet = submission.code_text
@@ -317,8 +298,11 @@ def register_routes(app):
     @app.route('/api/history/<int:review_id>', methods=['DELETE'])
     @jwt_required()
     def delete_history(review_id):
-        user_id = int(get_jwt_identity())
-        review = ReviewHistory.query.filter_by(id=review_id, user_id=user_id).first()
+        user = _get_authenticated_user()
+        if not user:
+            return jsonify({'success': False, 'message': 'Authentication required'}), 401
+
+        review = ReviewHistory.query.filter_by(id=review_id, user_id=user.id).first()
         if not review:
             return jsonify({'success': False, 'message': 'History not found or unauthorized'}), 404
             
@@ -328,7 +312,8 @@ def register_routes(app):
             return jsonify({'success': True, 'message': 'History deleted'})
         except Exception as e:
             db.session.rollback()
-            return jsonify({'success': False, 'message': str(e)}), 500
+            app.logger.error(f"Failed to delete history item {review_id}: {type(e).__name__}: {e}")
+            return jsonify({'success': False, 'message': 'Failed to delete history item'}), 500
     
     # ==================== ANALYSIS ROUTES ====================
     
@@ -337,12 +322,18 @@ def register_routes(app):
     # ==================== UTILITY ROUTES ====================
     
     @app.route('/api/chat', methods=['POST'])
+    @jwt_required()
+    @limiter.limit(lambda: current_app.config.get('RATELIMIT_CHAT', '20 per minute'))
     def api_chat():
         """
         REST API endpoint for AI Chatbox routing engine
         """
-        data = request.get_json()
-        if not data or 'prompt' not in data:
+        user = _get_authenticated_user()
+        if not user:
+            return jsonify({'error': 'Authentication required', 'message': 'Authentication required'}), 401
+
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or 'prompt' not in data or not isinstance(data.get('prompt'), str):
             return jsonify({'error': 'Missing prompt parameter'}), 400
             
         import hashlib
@@ -352,6 +343,8 @@ def register_routes(app):
         request_id = str(uuid.uuid4())
         snapshot_id = f"snap_{uuid.uuid4().hex[:8]}"
         code_baseline = data.get("code", "")
+        if not isinstance(code_baseline, str):
+            return jsonify({'error': 'Invalid code parameter'}), 400
         baseline_hash = hashlib.sha256(code_baseline.encode('utf-8')).hexdigest()
         
         data["metadata"] = {
@@ -374,19 +367,36 @@ def register_routes(app):
             # Inject metadata back to frontend
             response["_metadata"] = data["metadata"]
             return jsonify(response)
+        except ValueError as e:
+            app.logger.warning(f"Chat Engine Validation/Policy Error [{request_id}]: {e}")
+            if "PROMPT_SECURITY_POLICY_VIOLATION" in str(e):
+                return jsonify({'error': 'Request blocked by security policy.', 'request_id': request_id}), 400
+            return jsonify({'error': 'Unable to process chat request.', 'request_id': request_id}), 500
         except Exception as e:
-            app.logger.error(f"Chat Engine Error [{request_id}]: {e}")
-            return jsonify({'error': str(e)}), 500
+            app.logger.error(f"Chat Engine Error [{request_id}]: {type(e).__name__}: {e}")
+            return jsonify({'error': 'An internal error occurred while processing the chat request.', 'request_id': request_id}), 500
 
     @app.route('/api/analyze', methods=['POST'])
+    @jwt_required()
+    @limiter.limit(lambda: current_app.config.get('RATELIMIT_ANALYZE', '30 per minute'))
     def api_analyze():
         """
         REST API endpoint for code analysis
         Returns JSON response
         """
-        data = request.get_json()
+        user = _get_authenticated_user()
+        if not user:
+            return jsonify({
+                'success': False,
+                'error': 'Authentication required',
+                'message': 'Authentication required',
+                'time_complexity': 'O(1)',
+                'space_complexity': 'O(1)'
+            }), 401
+
+        data = request.get_json(silent=True)
         
-        if not data or 'code' not in data:
+        if not isinstance(data, dict) or 'code' not in data or not isinstance(data.get('code'), str):
             return jsonify({
                 'success': False,
                 'error': 'Missing code parameter',
@@ -420,33 +430,29 @@ def register_routes(app):
             status_code = 400 if results.get('stage') == 'parsing' else 500
             return jsonify(results), status_code
         
-        # Save to database (with user if authenticated)
+        # Save to database associated with authenticated JWT user
         try:
-            user_id = current_user.id if current_user.is_authenticated else None
-            submission = service.save_to_database(user_id=user_id)
+            submission = service.save_to_database(user_id=user.id)
             submission.status = 'reviewed'
             results['submission_id'] = submission.id
             
-            # Save review history if user is logged in
-            if current_user.is_authenticated:
-                issues_count = len(results.get('issues', []))
-                ai_text = results.get('ai_suggestions', '')
-                import json
-                if isinstance(ai_text, dict):
-                    ai_text = json.dumps(ai_text)
-                elif isinstance(ai_text, list):
-                    ai_text = '\n'.join(ai_text)
-                
-                review = ReviewHistory(
-                    user_id=user_id,
-                    code_submission_id=submission.id,
-                    review_result=ai_text,
-                    language=language,
-                    issues_found=issues_count,
-                    complexity_score=str(submission.complexity_score) if submission.complexity_score else 'N/A'
-                )
-                db.session.add(review)
+            issues_count = len(results.get('issues', []))
+            ai_text = results.get('ai_suggestions', '')
+            import json
+            if isinstance(ai_text, dict):
+                ai_text = json.dumps(ai_text)
+            elif isinstance(ai_text, list):
+                ai_text = '\n'.join(ai_text)
             
+            review = ReviewHistory(
+                user_id=user.id,
+                code_submission_id=submission.id,
+                review_result=ai_text,
+                language=language,
+                issues_found=issues_count,
+                complexity_score=str(submission.complexity_score) if submission.complexity_score else 'N/A'
+            )
+            db.session.add(review)
             db.session.commit()
         except Exception as e:
             app.logger.error(f"Database save failed: {e}")
@@ -470,6 +476,15 @@ def register_routes(app):
     def not_found(error):
         """404 error handler"""
         return jsonify({'success': False, 'message': 'Route not found'}), 404
+
+    @app.errorhandler(429)
+    def ratelimit_exceeded(error):
+        """429 rate limit exceeded handler"""
+        return jsonify({
+            'success': False,
+            'error': 'Too many requests. Please slow down and try again later.',
+            'message': 'Too many requests. Please slow down and try again later.'
+        }), 429
     
     @app.errorhandler(500)
     def server_error(error):

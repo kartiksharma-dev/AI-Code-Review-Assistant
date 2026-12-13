@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useRef } from 'react';
 import Editor from '@monaco-editor/react';
 import Sidebar from '../components/Sidebar';
 import AnalysisPanel from '../components/AnalysisPanel';
@@ -17,7 +17,7 @@ const Dashboard = () => {
   const lastCodeRef = useRef("");
   const decorationsCollectionRef = useRef(null);
 
-  const handleEditorDidMount = (editor, monaco) => {
+  const handleEditorDidMount = (editor) => {
     editorRef.current = editor;
   };
 
@@ -197,6 +197,9 @@ const Dashboard = () => {
     runAnalysis();
   };
 
+  const handleAnalyzeRef = useRef(handleAnalyze);
+  handleAnalyzeRef.current = handleAnalyze;
+
   const handleChange = (value) => {
     const newCode = value || "";
     setCode(newCode);
@@ -212,12 +215,12 @@ const Dashboard = () => {
   useEffect(() => {
     const handleKeyDown = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-        handleAnalyze();
+        handleAnalyzeRef.current();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [code, language, isAnalyzing]); // eslint-disable-line
+  }, []);
 
   useEffect(() => {
     return () => clearTimeout(debounceRef.current);
@@ -340,19 +343,20 @@ const Dashboard = () => {
         <div className="h-14 border-b border-slate-800 bg-slate-900/50 flex items-center justify-between px-4 z-10 glass-nav">
           <div className="flex items-center gap-4">
             <select 
-              value={language}
+              value={language === 'python' ? language : 'python'}
               onChange={(e) => {
+                if (e.target.value !== 'python') return;
                 setLanguage(e.target.value);
                 // Trigger re-analysis cleanly on language change
                 setTimeout(() => runAnalysis(code), 100);
               }}
               className="bg-slate-800 border border-slate-700 text-sm text-slate-200 rounded-lg px-3 py-1.5 focus:outline-none focus:ring-2 focus:ring-indigo-500"
             >
-              <option value="javascript">JavaScript</option>
-              <option value="typescript">TypeScript</option>
               <option value="python">Python</option>
-              <option value="cpp">C++</option>
-              <option value="java">Java</option>
+              <option value="javascript" disabled>JavaScript (Coming Soon)</option>
+              <option value="typescript" disabled>TypeScript (Coming Soon)</option>
+              <option value="cpp" disabled>C++ (Coming Soon)</option>
+              <option value="java" disabled>Java (Coming Soon)</option>
             </select>
           </div>
           

@@ -1,12 +1,11 @@
-import { Link, useLocation } from 'react-router-dom';
-import { LayoutDashboard, Activity, History, Settings, LogOut, Terminal } from 'lucide-react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { LayoutDashboard, History, LogOut, Terminal } from 'lucide-react';
 import useStore from '../store/useStore';
-import { useNavigate } from 'react-router-dom';
 
 const Sidebar = () => {
   const location = useLocation();
   const navigate = useNavigate();
-  const { logout, isGuest, user } = useStore();
+  const { logout, user } = useStore();
 
   const handleLogout = () => {
     logout();
@@ -25,16 +24,6 @@ const Sidebar = () => {
           <Terminal className="text-indigo-500 w-6 h-6" />
           <span className="text-slate-100">CodeReview<span className="text-indigo-500">.ai</span></span>
         </Link>
-
-        {isGuest && (
-          <div className="bg-slate-800/50 rounded-xl p-4 mb-6 border border-slate-700">
-            <p className="text-xs text-amber-400 font-medium mb-1">Guest Mode</p>
-            <p className="text-sm text-slate-400 mb-3">Your history won't be saved.</p>
-            <Link to="/signup" className="text-xs bg-indigo-600 hover:bg-indigo-500 text-white px-3 py-1.5 rounded-lg transition-colors block text-center">
-              Create Account
-            </Link>
-          </div>
-        )}
 
         <nav className="space-y-1">
           {navItems.map((item) => {
@@ -58,19 +47,15 @@ const Sidebar = () => {
       </div>
 
       <div className="mt-auto p-6 space-y-1">
-        <button className="w-full flex items-center gap-3 px-4 py-3 rounded-xl text-slate-400 hover:bg-slate-800/50 hover:text-slate-200 transition-all font-medium">
-          <Settings className="w-5 h-5" />
-          Settings
-        </button>
         <button 
           onClick={handleLogout}
           className="w-full flex items-center gap-3 px-4 py-3 rounded-xl text-red-400 hover:bg-red-500/10 transition-all font-medium"
         >
           <LogOut className="w-5 h-5" />
-          {isGuest ? 'Exit Guest Mode' : 'Log out'}
+          Log out
         </button>
         
-        {!isGuest && user && (
+        {user && (
           <div className="pt-4 mt-2 border-t border-slate-800 flex items-center gap-3 px-2">
             <div className="w-8 h-8 rounded-full bg-indigo-500 flex items-center justify-center text-white font-bold text-sm">
               {user?.email?.charAt(0).toUpperCase() || 'U'}

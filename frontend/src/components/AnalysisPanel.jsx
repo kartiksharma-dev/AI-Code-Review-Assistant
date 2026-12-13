@@ -1,4 +1,5 @@
 import { useState, useMemo } from 'react';
+import toast from 'react-hot-toast';
 import useStore from '../store/useStore';
 import { AlertCircle, Zap, Code2, ShieldAlert, CheckCircle2, Copy, Check, ChevronDown, ChevronRight, Wand2, Info, ArrowRight, Activity, X, RotateCcw, Clock, RefreshCw } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip as RechartsTooltip, ResponsiveContainer, Cell } from 'recharts';
@@ -18,6 +19,8 @@ const getComplexityValue = (compStr) => {
   const match = Object.keys(complexityMap).find(k => compStr.includes(k));
   return match ? complexityMap[match] : 5;
 };
+
+const severityOrder = { high: 3, medium: 2, low: 1 };
 
 const SuggestionBlock = ({ sug, handlePreviewFix }) => {
   const [open, setOpen] = useState(false);
@@ -90,7 +93,7 @@ const SuggestionBlock = ({ sug, handlePreviewFix }) => {
               </button>
             ) : sug.example ? (
               <button 
-                onClick={(e) => { e.stopPropagation(); alert('Optimize: Modal diff view coming soon!'); }}
+                onClick={(e) => { e.stopPropagation(); toast('See the suggested code snippet below to apply this optimization.'); }}
                 className="flex items-center gap-1.5 text-xs font-medium text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 px-3 py-1.5 rounded-lg border border-emerald-500/20 transition-colors"
               >
                 <Zap className="w-3.5 h-3.5" /> Optimize
@@ -127,7 +130,7 @@ const AnalysisPanel = ({ editorRef, onRetry }) => {
   const [activeTab, setActiveTab] = useState('issues');
   const [previewFix, setPreviewFix] = useState(null);
 
-  const { issues = [], complexity, spaceComplexity, score, ai_suggestions = {} } = analysisResult || {};
+  const { issues = [], complexity, spaceComplexity, ai_suggestions = {} } = analysisResult || {};
   const suggestions = ai_suggestions?.suggestions || [];
   const explanation = ai_suggestions?.explanation || "";
 
@@ -143,8 +146,6 @@ const AnalysisPanel = ({ editorRef, onRetry }) => {
     medium: "bg-amber-500/20 text-amber-400 border-amber-500/30",
     low: "bg-sky-500/20 text-sky-400 border-sky-500/30"
   };
-
-  const severityOrder = { high: 3, medium: 2, low: 1 };
 
   const groupedIssues = useMemo(() => {
     const groups = {};
@@ -179,11 +180,11 @@ const AnalysisPanel = ({ editorRef, onRetry }) => {
 
   const handlePreviewFix = (sug) => {
     if (!sug.example || sug.example.trim() === "") {
-      alert("Validation Error: AI did not return valid replacement code.");
+      toast.error("Validation Error: AI did not return valid replacement code.");
       return;
     }
     if (sug.example.trim() === code.trim()) {
-      alert("Validation Error: The optimized code is identical to your original code. No fix needed.");
+      toast.error("Validation Error: The optimized code is identical to your original code. No fix needed.");
       return;
     }
     setPreviewFix(sug);

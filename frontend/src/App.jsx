@@ -1,39 +1,45 @@
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 import Landing from './pages/Landing';
 import Login from './pages/Login';
 import Signup from './pages/Signup';
 import Dashboard from './pages/Dashboard';
 import History from './pages/History';
-import VerifyEmail from './pages/VerifyEmail';
 import { Toaster } from 'react-hot-toast';
 import useStore from './store/useStore';
 import { checkSession } from './services/api';
 
 const ProtectedRoute = ({ children }) => {
-  const { user, isGuest, isLoadingSession } = useStore();
+  const { user, isLoadingSession } = useStore();
   if (isLoadingSession) {
     return <div className="h-screen bg-slate-950 flex items-center justify-center text-slate-400">Loading session...</div>;
   }
-  if (!user && !isGuest) {
+  if (!user) {
     return <Navigate to="/login" replace />;
   }
   return children;
 };
 
 function App() {
-  const { setUser, setIsLoadingSession } = useStore();
+  const { setUser, logout, setIsLoadingSession } = useStore();
 
   useEffect(() => {
     const initSession = async () => {
+      const token = localStorage.getItem('token');
+      if (!token) {
+        setIsLoadingSession(false);
+        return;
+      }
       const session = await checkSession();
       if (session && session.authenticated) {
         setUser(session.user);
+      } else {
+        logout();
       }
       setIsLoadingSession(false);
     };
     initSession();
-  }, []);
+  }, [setUser, logout, setIsLoadingSession]);
 
   return (
     <Router>
@@ -48,7 +54,6 @@ function App() {
         <Route path="/" element={<Landing />} />
         <Route path="/login" element={<Login />} />
         <Route path="/signup" element={<Signup />} />
-        <Route path="/verify-email" element={<VerifyEmail />} />
         <Route path="/dashboard" element={
           <ProtectedRoute>
             <Dashboard />
@@ -59,6 +64,7 @@ function App() {
             <History />
           </ProtectedRoute>
         } />
+        <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </Router>
   );

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Terminal, Lock, Mail, Loader2, ArrowRight } from 'lucide-react';
+import { Terminal, Lock, Mail, Loader2 } from 'lucide-react';
 import { loginUser } from '../services/api';
 import useStore from '../store/useStore';
 
@@ -9,21 +9,14 @@ const Login = () => {
   const [password, setPassword] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const navigate = useNavigate();
-  const { setToken, setUser, setGuest } = useStore();
+  const { setToken, setUser } = useStore();
 
   const handleLogin = async (e) => {
     e.preventDefault();
     setIsLoading(true);
     try {
       const response = await loginUser(email, password);
-      
-      if (response.requires_verification) {
-        localStorage.setItem("pending_email", email);
-        navigate('/verify-email');
-        return;
-      }
-      
-      // In a real app the user might be mapped properly
+      localStorage.removeItem("pending_email");
       setToken(response.token);
       setUser(response.user);
       navigate('/dashboard');
@@ -78,7 +71,6 @@ const Login = () => {
             <div className="space-y-2">
               <div className="flex justify-between items-center">
                 <label className="text-sm font-medium text-slate-300">Password</label>
-                <a href="#" className="text-sm text-indigo-400 hover:text-indigo-300 transition-colors">Forgot password?</a>
               </div>
               <div className="relative">
                 <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-slate-500" />
@@ -103,15 +95,10 @@ const Login = () => {
           </form>
 
           <div className="mt-8 text-center text-sm text-slate-400">
-            Don't have an account?{' '}
+            Don&apos;t have an account?{' '}
             <Link to="/signup" className="text-indigo-400 hover:text-indigo-300 font-medium ml-1">
               Sign up
             </Link>
-          </div>
-          <div className="mt-4 text-center">
-             <button onClick={() => { setGuest(true); navigate('/dashboard') }} className="text-slate-500 hover:text-slate-300 transition-colors text-sm flex items-center justify-center gap-1 mx-auto">
-               Continue as guest <ArrowRight className="w-4 h-4" />
-             </button>
           </div>
         </div>
       </div>

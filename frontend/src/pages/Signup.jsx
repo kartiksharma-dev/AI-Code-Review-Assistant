@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Terminal, Lock, Mail, Loader2, ArrowRight } from 'lucide-react';
+import { Terminal, Lock, Mail, Loader2 } from 'lucide-react';
 import { signupUser } from '../services/api';
 import useStore from '../store/useStore';
 
@@ -9,21 +9,17 @@ const Signup = () => {
   const [password, setPassword] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const navigate = useNavigate();
-  const { setToken, setUser, setGuest } = useStore();
+  const { setToken, setUser } = useStore();
 
   const handleSignup = async (e) => {
     e.preventDefault();
     setIsLoading(true);
     try {
       const response = await signupUser(email, password);
-      if (response.requires_verification) {
-        localStorage.setItem("pending_email", email);
-        navigate('/verify-email');
-      } else {
-        if (response.token) setToken(response.token);
-        if (response.user) setUser(response.user);
-        navigate('/dashboard');
-      }
+      localStorage.removeItem("pending_email");
+      if (response.token) setToken(response.token);
+      if (response.user) setUser(response.user);
+      navigate('/dashboard');
     } catch (error) {
       // Error managed by toast
     } finally {
@@ -53,7 +49,7 @@ const Signup = () => {
         <div className="max-w-md w-full">
           <div className="mb-10 text-center lg:text-left">
             <h1 className="text-3xl font-bold mb-2">Create an account</h1>
-            <p className="text-slate-400">Let's get you set up to review code faster</p>
+            <p className="text-slate-400">Let&apos;s get you set up to review code faster</p>
           </div>
 
           <form onSubmit={handleSignup} className="space-y-6">
@@ -79,6 +75,7 @@ const Signup = () => {
                 <input 
                   type="password" 
                   required
+                  minLength={8}
                   value={password}
                   onChange={e => setPassword(e.target.value)}
                   className="w-full bg-slate-900 border border-slate-700 rounded-xl py-3 pl-10 pr-4 text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all"
@@ -101,11 +98,6 @@ const Signup = () => {
             <Link to="/login" className="text-emerald-400 hover:text-emerald-300 font-medium ml-1">
               Log in
             </Link>
-          </div>
-          <div className="mt-4 text-center">
-             <button onClick={() => { setGuest(true); navigate('/dashboard') }} className="text-slate-500 hover:text-slate-300 transition-colors text-sm flex items-center justify-center gap-1 mx-auto">
-               Continue as guest <ArrowRight className="w-4 h-4" />
-             </button>
           </div>
         </div>
       </div>
